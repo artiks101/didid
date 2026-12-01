@@ -222,11 +222,16 @@ class UserActivityTracker:
                         user2_id INTEGER,
                         seconds REAL DEFAULT 0,
                         last_interaction REAL,
+                        last_session_seconds REAL DEFAULT 0,
                         PRIMARY KEY (guild_id, user1_id, user2_id)
                     )
                 """)
                 try:
                     conn.execute("ALTER TABLE voice_co_presence ADD COLUMN last_interaction REAL")
+                except Exception:
+                    pass
+                try:
+                    conn.execute("ALTER TABLE voice_co_presence ADD COLUMN last_session_seconds REAL DEFAULT 0")
                 except Exception:
                     pass
                 conn.execute("""
@@ -517,16 +522,40 @@ class UserActivityTracker:
         except Exception:
             pass
 
+    def save_co_presence_session(self, guild_id: int, user_id: int, sessions: list[tuple[int, float]]):
+        """Сохраняет длительность последней совместной голосовой сессии при выходе участника."""
+        if not sessions:
+            return
+        now_ts = time.time()
+        try:
+            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+                conn.execute("PRAGMA busy_timeout = 3000")
+                cursor = conn.cursor()
+                for other_id, session_secs in sessions:
+                    if other_id == user_id:
+                        continue
+                    p1, p2 = (user_id, other_id) if user_id < other_id else (other_id, user_id)
+                    cursor.execute("""
+                        INSERT INTO voice_co_presence (guild_id, user1_id, user2_id, seconds, last_interaction, last_session_seconds)
+                        VALUES (?, ?, ?, 0, ?, ?)
+                        ON CONFLICT(guild_id, user1_id, user2_id) DO UPDATE SET
+                            last_interaction = ?,
+                            last_session_seconds = ?
+                    """, (guild_id, p1, p2, now_ts, session_secs, now_ts, session_secs))
+                conn.commit()
+        except Exception:
+            pass
+
     def get_top_companions(
         self,
         guild_id: int,
         target_user_id: int,
         limit: int = 10,
         period: str = "all",
-    ) -> list[tuple[int, float, Optional[float], Optional[str]]]:
+    ) -> list[tuple[int, float, Optional[float], Optional[str], float]]:
         """
         Возвращает топ участников по времени совместного нахождения в голосовом канале с target_user_id:
-        [(companion_id, total_seconds, last_interaction_ts, last_date_str), ...]
+        [(companion_id, total_seconds, last_interaction_ts, last_date_str, last_session_seconds), ...]
         """
         now = datetime.now(timezone.utc)
         results = []
@@ -542,7 +571,8 @@ class UserActivityTracker:
                             CASE WHEN d.user1_id = ? THEN d.user2_id ELSE d.user1_id END as companion_id,
                             SUM(d.seconds) as total_seconds,
                             c.last_interaction,
-                            MAX(d.date) as last_date
+                            MAX(d.date) as last_date,
+                            COALESCE(c.last_session_seconds, 0)
                         FROM voice_co_presence_daily d
                         LEFT JOIN voice_co_presence c
                             ON c.guild_id = d.guild_id AND c.user1_id = d.user1_id AND c.user2_id = d.user2_id
@@ -563,7 +593,8 @@ class UserActivityTracker:
                                 WHERE d.guild_id = c.guild_id
                                   AND d.user1_id = c.user1_id
                                   AND d.user2_id = c.user2_id
-                            ) as last_date
+                            ) as last_date,
+                            COALESCE(c.last_session_seconds, 0)
                         FROM voice_co_presence c
                         WHERE c.guild_id = ? AND (c.user1_id = ? OR c.user2_id = ?)
                         ORDER BY c.seconds DESC
@@ -866,7 +897,12 @@ class UserProfileCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._last_co_tick: float = time.time()
+        self._active_co_sessions: dict[tuple[int, int, int], float] = {}
         self.sync_voice_activity.start()
+
+    @staticmethod
+    def _co_pair_key(guild_id: int, u1: int, u2: int) -> tuple[int, int, int]:
+        return (guild_id, u1, u2) if u1 < u2 else (guild_id, u2, u1)
 
     def cog_unload(self):
         self.sync_voice_activity.cancel()
@@ -890,6 +926,10 @@ class UserProfileCog(commands.Cog):
                         for i in range(len(members)):
                             for j in range(i + 1, len(members)):
                                 co_updates.append((guild.id, members[i], members[j], elapsed))
+                                self._active_co_sessions.setdefault(
+                                    self._co_pair_key(guild.id, members[i], members[j]),
+                                    now - elapsed,
+                                )
 
             if co_updates:
                 await asyncio.to_thread(tracker.add_co_presence_batch, co_updates)
@@ -910,14 +950,22 @@ class UserProfileCog(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self):
         # Инициализируем голосовые сессии для участников, которые уже сидят в войсе (пропуская AFK)
+        now = time.time()
         for guild in self.bot.guilds:
             channels = list(guild.voice_channels) + list(guild.stage_channels)
             for voice_channel in channels:
                 if is_afk_channel(voice_channel):
                     continue
-                for member in voice_channel.members:
-                    if not member.bot and member.id not in tracker._active_voice:
+                active_members = [m for m in voice_channel.members if not m.bot]
+                for member in active_members:
+                    if member.id not in tracker._active_voice:
                         tracker.voice_join(member.id, guild.id)
+                for i in range(len(active_members)):
+                    for j in range(i + 1, len(active_members)):
+                        self._active_co_sessions.setdefault(
+                            self._co_pair_key(guild.id, active_members[i].id, active_members[j].id),
+                            now,
+                        )
 
         # Синхронизируем счетчики сообщений с кэшем сообщений
         tracker.sync_message_counts(self.bot)
@@ -997,15 +1045,44 @@ class UserProfileCog(commands.Cog):
         elif before.channel and after.channel and not before_afk and not after_afk and before.channel.id != after.channel.id:
             tracker.voice_switch(member.id, member.guild.id)
 
-        # Обновляем дату последнего взаимодействия в ГС при входе, выходе или переходе
+        # Обновляем дату последнего взаимодействия и длительность сессии в ГС при входе, выходе или переходе
         if before.channel != after.channel:
-            other_ids: set[int] = set()
+            now = time.time()
+            touch_ids: list[int] = []
+            ended_sessions: list[tuple[int, float]] = []
+
             if before.channel and not before_afk:
-                other_ids.update(m.id for m in before.channel.members if not m.bot and m.id != member.id)
+                after_member_ids = (
+                    {m.id for m in after.channel.members if not m.bot}
+                    if after.channel and not after_afk
+                    else set()
+                )
+                for m in before.channel.members:
+                    if m.bot or m.id == member.id or m.id in after_member_ids:
+                        continue
+                    start_ts = self._active_co_sessions.pop(
+                        self._co_pair_key(member.guild.id, member.id, m.id),
+                        None,
+                    )
+                    if start_ts is not None:
+                        ended_sessions.append((m.id, max(0.0, now - start_ts)))
+                    else:
+                        touch_ids.append(m.id)
+
             if after.channel and not after_afk:
-                other_ids.update(m.id for m in after.channel.members if not m.bot and m.id != member.id)
-            if other_ids:
-                await asyncio.to_thread(tracker.touch_co_presence, member.guild.id, member.id, list(other_ids))
+                for m in after.channel.members:
+                    if m.bot or m.id == member.id:
+                        continue
+                    self._active_co_sessions.setdefault(
+                        self._co_pair_key(member.guild.id, member.id, m.id),
+                        now,
+                    )
+                    touch_ids.append(m.id)
+
+            if ended_sessions:
+                await asyncio.to_thread(tracker.save_co_presence_session, member.guild.id, member.id, ended_sessions)
+            if touch_ids:
+                await asyncio.to_thread(tracker.touch_co_presence, member.guild.id, member.id, touch_ids)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
@@ -1281,16 +1358,26 @@ class UserProfileCog(commands.Cog):
 
         description = f"С кем чаще всего проводит время в голосовых каналах {target_mention}:"
         if rows:
+            now = time.time()
             lines = []
-            for idx, (comp_id, secs, last_ts, last_date) in enumerate(rows):
+            for idx, (comp_id, secs, last_ts, last_date, last_session_secs) in enumerate(rows):
                 medal = medals[idx] if idx < len(medals) else f"`{idx + 1}.`"
                 comp_member = guild.get_member(comp_id) if guild else None
                 comp_mention = comp_member.mention if comp_member else f"<@{comp_id}>"
                 duration_str = format_voice_duration(secs)
                 last_str = self._format_last_interaction(last_ts, last_date)
+
+                active_start = self._active_co_sessions.get(self._co_pair_key(guild_id, target_id, comp_id))
+                if active_start is not None:
+                    session_str = f" • *сейчас в войсе:* **{format_voice_duration(max(0.0, now - active_start))}**"
+                elif last_session_secs and last_session_secs > 0:
+                    session_str = f" • *провели:* **{format_voice_duration(last_session_secs)}**"
+                else:
+                    session_str = ""
+
                 lines.append(
                     f"{medal} {comp_mention} — **{duration_str}**\n"
-                    f"└ *Посл. взаимодействие:* {last_str}"
+                    f"└ *Посл. взаимодействие:* {last_str}{session_str}"
                 )
             # Используем description (лимит 4096 символов вместо 1024 у field), чтобы даты не обрезались
             description += "\n\n**🏆 Топ-10 собеседников в голосовых каналах**\n" + "\n".join(lines)

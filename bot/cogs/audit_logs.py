@@ -2,6 +2,7 @@ import asyncio
 import logging
 from datetime import timedelta
 from typing import Optional, Tuple
+import aiohttp
 import discord
 from discord.ext import commands, tasks
 from discord import AuditLogAction
@@ -79,6 +80,13 @@ class AuditLogsCog(commands.Cog):
 
         except discord.Forbidden:
             logger.warning(f"Нет прав на удаление сообщений в канале логов {channel.id}")
+        except (aiohttp.ClientError, asyncio.TimeoutError, discord.DiscordServerError) as e:
+            logger.warning(f"Сетевая ошибка при очистке старых логов в #{channel.name}: {e}")
+        except discord.HTTPException as e:
+            if e.status == 429:
+                logger.warning(f"Rate limit Discord при очистке старых логов в #{channel.name}: {e}")
+            else:
+                logger.exception(f"Ошибка при очистке отчетов старше 3 дней: {e}")
         except Exception as e:
             logger.exception(f"Ошибка при очистке отчетов старше 3 дней: {e}")
 

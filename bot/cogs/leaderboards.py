@@ -4,6 +4,7 @@ import time
 from datetime import timedelta
 import logging
 from typing import Optional
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -500,8 +501,12 @@ class LeaderboardsCog(commands.Cog):
                                 existing_voice_msgs.append(msg)
                             elif any("msgs_top" in a for a in att_names):
                                 existing_text_msgs.append(msg)
+            except (aiohttp.ClientError, asyncio.TimeoutError, discord.HTTPException) as e:
+                logger.warning(f"Ошибка при проверке истории #{channel.name}: {e}")
+                return False, f"Ошибка при проверке истории #{channel.name}: {e}"
             except Exception as e:
                 logger.warning(f"Ошибка при проверке истории #{channel.name}: {e}")
+                return False, f"Ошибка при проверке истории #{channel.name}: {e}"
 
             if recreate:
                 # 1. Принудительное удаление ВСЕХ старых сообщений бота
@@ -599,7 +604,19 @@ class LeaderboardsCog(commands.Cog):
 
             if in_correct_order and not recreate:
                 try:
-                    await rules_msg.edit(embed=rules_embed)
+                    # Редактируем правила только если текст/поля изменились, чтобы не тратить лимит правок
+                    existing_rules_embed = rules_msg.embeds[0] if rules_msg.embeds else None
+                    if (
+                        existing_rules_embed is None
+                        or existing_rules_embed.title != rules_embed.title
+                        or existing_rules_embed.description != rules_embed.description
+                        or len(existing_rules_embed.fields) != len(rules_embed.fields)
+                        or any(
+                            (ef.name, ef.value) != (nf.name, nf.value)
+                            for ef, nf in zip(existing_rules_embed.fields, rules_embed.fields)
+                        )
+                    ):
+                        await rules_msg.edit(embed=rules_embed)
                     if voice_card:
                         await voice_msg.edit(attachments=[voice_card], embed=None, view=voice_view)
                     else:
@@ -609,6 +626,12 @@ class LeaderboardsCog(commands.Cog):
                         await msgs_msg.edit(attachments=[msgs_card], embed=None, view=msgs_view)
                     else:
                         await msgs_msg.edit(embed=build_messages_top_embed(guild, period="week"), view=msgs_view)
+                except discord.HTTPException as e:
+                    if e.status == 429 and e.code != 30046:
+                        logger.warning(f"Rate limit при обновлении карточек в #{channel.name}: {e}")
+                        return False, f"Rate limit Discord при обновлении #{channel.name}: {e}"
+                    logger.warning(f"Ошибка при обновлении карточек: {e}")
+                    in_correct_order = False
                 except Exception as e:
                     logger.warning(f"Ошибка при обновлении карточек: {e}")
                     in_correct_order = False
@@ -689,6 +712,13 @@ class LeaderboardsCog(commands.Cog):
         for guild in self.bot.guilds:
             try:
                 await self.update_guild_leaderboard(guild)
+            except (aiohttp.ClientError, asyncio.TimeoutError, discord.DiscordServerError) as e:
+                logger.warning(f"Сетевой таймаут при фоновом обновлении топов на '{guild.name}': {e}")
+            except discord.HTTPException as e:
+                if e.status == 429:
+                    logger.warning(f"Rate limit Discord при фоновом обновлении топов на '{guild.name}': {e}")
+                else:
+                    logger.exception(f"Ошибка при фоновом обновлении топов на '{guild.name}': {e}")
             except Exception as e:
                 logger.exception(f"Ошибка при фоновом обновлении топов на '{guild.name}': {e}")
 
