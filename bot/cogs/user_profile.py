@@ -324,21 +324,25 @@ class UserActivityTracker:
                     tot_key = (auth_id, g_id)
                     guild_totals[tot_key] = guild_totals.get(tot_key, 0) + 1
 
-                # Обновляем activity_daily для людей
+                # Обновляем activity_daily для людей (не уменьшаем уже накопленное, если кэш messages обрезался)
                 for (auth_id, g_id, msg_date), count in guild_daily.items():
                     cursor.execute("""
                         INSERT INTO activity_daily (user_id, guild_id, date, message_count, voice_seconds)
                         VALUES (?, ?, ?, ?, 0)
-                        ON CONFLICT(user_id, guild_id, date) DO UPDATE SET message_count = ?
-                    """, (auth_id, g_id, msg_date, count, count))
+                        ON CONFLICT(user_id, guild_id, date) DO UPDATE SET
+                            message_count = MAX(activity_daily.message_count, excluded.message_count)
+                    """, (auth_id, g_id, msg_date, count))
 
-                # Обновляем user_activity для людей
-                for (auth_id, g_id), total in guild_totals.items():
-                    cursor.execute("""
-                        INSERT INTO user_activity (user_id, guild_id, message_count, voice_seconds)
-                        VALUES (?, ?, ?, 0)
-                        ON CONFLICT(user_id, guild_id) DO UPDATE SET message_count = ?
-                    """, (auth_id, g_id, total, total))
+                # Синхронизируем user_activity по полной сумме из activity_daily,
+                # чтобы обрезанный кэш messages не затирал историческую статистику «За всё время»
+                cursor.execute("""
+                    INSERT INTO user_activity (user_id, guild_id, message_count, voice_seconds)
+                    SELECT user_id, guild_id, SUM(message_count), 0
+                    FROM activity_daily
+                    GROUP BY user_id, guild_id
+                    ON CONFLICT(user_id, guild_id) DO UPDATE SET
+                        message_count = MAX(user_activity.message_count, excluded.message_count)
+                """)
 
                 conn.commit()
         except Exception:
@@ -709,9 +713,11 @@ class UserActivityTracker:
                     """, (guild_id, fetch_limit))
                 else:  # all
                     cursor.execute("""
-                        SELECT user_id, message_count as total
-                        FROM user_activity
-                        WHERE guild_id = ? AND message_count > 0
+                        SELECT user_id, SUM(message_count) as total
+                        FROM activity_daily
+                        WHERE guild_id = ?
+                        GROUP BY user_id
+                        HAVING total > 0
                         ORDER BY total DESC
                         LIMIT ?
                     """, (guild_id, fetch_limit))
