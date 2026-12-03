@@ -17,6 +17,7 @@ from bot.card_generator import create_leaderboard_card_image
 logger = logging.getLogger("bot.cogs.leaderboards")
 
 MEDALS = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
+ALLOWED_BUTTON_STATS_IDS = {821428386727460915, 390855855110619136}
 
 _AVATAR_CACHE: dict[int, tuple[bytes, float]] = {}
 _TOP_CARD_CACHE: dict[tuple[int, str, str], tuple[bytes, float]] = {}
@@ -326,6 +327,7 @@ class VoiceTopView(discord.ui.View):
     async def _handle_period_change(self, interaction: discord.Interaction, period: str):
         # 1. Быстрый путь: если карточка уже в кэше — мгновенный ответ через edit_message (без defer)
         guild_id = interaction.guild.id if interaction.guild else 0
+        asyncio.create_task(asyncio.to_thread(tracker.record_button_click, guild_id, interaction.user.id, f"voice_{period}"))
         cache_key = (guild_id, "voice", period)
         now = time.time()
         cached = _TOP_CARD_CACHE.get(cache_key)
@@ -385,6 +387,7 @@ class MessagesTopView(discord.ui.View):
 
     async def _handle_period_change(self, interaction: discord.Interaction, period: str):
         guild_id = interaction.guild.id if interaction.guild else 0
+        asyncio.create_task(asyncio.to_thread(tracker.record_button_click, guild_id, interaction.user.id, f"msgs_{period}"))
         cache_key = (guild_id, "msgs", period)
         now = time.time()
         cached = _TOP_CARD_CACHE.get(cache_key)
@@ -1056,6 +1059,65 @@ class LeaderboardsCog(commands.Cog):
             await interaction.followup.send(f"✅ {msg}", embed=embed, ephemeral=True)
         else:
             await interaction.followup.send(f"⚠️ {msg}", ephemeral=True)
+
+    def _build_button_stats_embed(self, guild: discord.Guild) -> discord.Embed:
+        """Формирует Embed со статистикой нажатий на кнопки топов."""
+        total_all, users = tracker.get_button_stats(guild.id, limit=20)
+        embed = discord.Embed(
+            title="📊 Статистика нажатий на кнопки топов",
+            color=discord.Color.blurple(),
+        )
+        if not users:
+            embed.description = "Пока никто не нажимал на кнопки."
+            return embed
+
+        lines = []
+        for idx, (user_id, total_clicks, buttons, last_clicked) in enumerate(users, start=1):
+            member = guild.get_member(user_id)
+            name = member.mention if member else f"`{user_id}`"
+            v_w = buttons.get("voice_week", 0)
+            v_m = buttons.get("voice_month", 0)
+            v_a = buttons.get("voice_all", 0)
+            m_w = buttons.get("msgs_week", 0)
+            m_m = buttons.get("msgs_month", 0)
+            m_a = buttons.get("msgs_all", 0)
+            ts = f"<t:{int(last_clicked)}:R>" if last_clicked else "—"
+            lines.append(
+                f"**{idx}.** {name} — **{total_clicks}** раз(а) (последний: {ts})\n"
+                f"┗ 🎙️ Нед: `{v_w}` | Мес: `{v_m}` | Всё: `{v_a}` · 💬 Нед: `{m_w}` | Мес: `{m_m}` | Всё: `{m_a}`"
+            )
+
+        embed.description = "\n".join(lines)
+        embed.set_footer(text=f"Всего нажатий: {total_all}")
+        return embed
+
+    @app_commands.command(
+        name="buttonstats",
+        description="Показать статистику нажатий на кнопки топов"
+    )
+    async def buttonstats_slash(self, interaction: discord.Interaction):
+        """Слэш-команда статистики нажатий на кнопки (только для разрешённых ID)."""
+        if interaction.user.id not in ALLOWED_BUTTON_STATS_IDS:
+            await interaction.response.send_message("❌ У вас нет доступа к этой команде.", ephemeral=True)
+            return
+        if not interaction.guild:
+            await interaction.response.send_message("❌ Команда доступна только на сервере.", ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        embed = await asyncio.to_thread(self._build_button_stats_embed, interaction.guild)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @commands.command(name="buttonstats", aliases=["btnstats", "кнопки"])
+    async def buttonstats_cmd(self, ctx: commands.Context):
+        """Префиксная команда статистики нажатий на кнопки (только для разрешённых ID)."""
+        if ctx.author.id not in ALLOWED_BUTTON_STATS_IDS:
+            return await ctx.send("❌ У вас нет доступа к этой команде.", delete_after=10)
+        if not ctx.guild:
+            return await ctx.send("❌ Команда доступна только на сервере.", delete_after=10)
+
+        embed = await asyncio.to_thread(self._build_button_stats_embed, ctx.guild)
+        await ctx.send(embed=embed)
 
 
 async def setup(bot: commands.Bot):

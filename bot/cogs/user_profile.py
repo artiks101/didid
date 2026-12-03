@@ -245,6 +245,16 @@ class UserActivityTracker:
                     )
                 """)
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_co_daily ON voice_co_presence_daily(guild_id, date)")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS button_clicks (
+                        guild_id INTEGER,
+                        user_id INTEGER,
+                        button_id TEXT,
+                        clicks INTEGER DEFAULT 0,
+                        last_clicked REAL,
+                        PRIMARY KEY (guild_id, user_id, button_id)
+                    )
+                """)
                 # Миграция: если таблица activity_daily пуста, заполняем текущими данными из user_activity
                 cursor = conn.cursor()
                 cursor.execute("SELECT COUNT(*) FROM activity_daily")
@@ -889,6 +899,52 @@ class UserActivityTracker:
         avg_daily = (voice_secs / active_days) if active_days > 0 else 0.0
 
         return msg_count, voice_secs, current_session, avg_daily
+
+    def record_button_click(self, guild_id: int, user_id: int, button_id: str) -> None:
+        """Записывает нажатие кнопки пользователем в БД."""
+        now = time.time()
+        try:
+            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+                conn.execute("""
+                    INSERT INTO button_clicks (guild_id, user_id, button_id, clicks, last_clicked)
+                    VALUES (?, ?, ?, 1, ?)
+                    ON CONFLICT(guild_id, user_id, button_id) DO UPDATE SET
+                        clicks = clicks + 1,
+                        last_clicked = excluded.last_clicked
+                """, (guild_id, user_id, button_id, now))
+        except Exception as e:
+            logger.error(f"Ошибка записи нажатия кнопки: {e}")
+
+    def get_button_stats(self, guild_id: int, limit: int = 20) -> tuple[int, list[tuple[int, int, dict[str, int], float]]]:
+        """Возвращает (всего_нажатий, [(user_id, total_clicks, {button_id: clicks}, last_clicked), ...])."""
+        try:
+            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+                rows = conn.execute("""
+                    SELECT user_id, button_id, clicks, last_clicked
+                    FROM button_clicks
+                    WHERE guild_id = ?
+                """, (guild_id,)).fetchall()
+        except Exception as e:
+            logger.error(f"Ошибка чтения статистики кнопок: {e}")
+            return 0, []
+
+        total_all = 0
+        by_user: dict[int, dict] = {}
+        for user_id, button_id, clicks, last_clicked in rows:
+            total_all += clicks
+            if user_id not in by_user:
+                by_user[user_id] = {"total": 0, "buttons": {}, "last": 0.0}
+            by_user[user_id]["total"] += clicks
+            by_user[user_id]["buttons"][button_id] = clicks
+            if last_clicked and last_clicked > by_user[user_id]["last"]:
+                by_user[user_id]["last"] = last_clicked
+
+        sorted_users = sorted(
+            ((uid, data["total"], data["buttons"], data["last"]) for uid, data in by_user.items()),
+            key=lambda x: x[1],
+            reverse=True
+        )[:limit]
+        return total_all, sorted_users
 
 
 tracker = UserActivityTracker()
