@@ -10,6 +10,7 @@ from discord.ext import commands, tasks
 
 from bot.cogs.user_profile import DB_FILE, is_afk_channel
 from bot.config import Config
+from bot.utils import LogColors, build_embed, format_role, format_user
 
 logger = logging.getLogger("bot.cogs.hermit_role")
 
@@ -165,6 +166,51 @@ class HermitRoleCog(commands.Cog):
             except Exception as e:
                 logger.warning(f"Ошибка сохранения первичной активности в БД: {e}")
 
+    def _get_log_channel(self, guild: discord.Guild) -> Optional[discord.TextChannel]:
+        if Config.GUILD_ID and guild.id != Config.GUILD_ID:
+            return None
+        channel = self.bot.get_channel(Config.LOG_CHANNEL_ID)
+        if isinstance(channel, discord.TextChannel) and channel.guild.id == guild.id:
+            return channel
+        return None
+
+    async def _send_role_log(
+        self,
+        member: discord.Member,
+        role: discord.Role,
+        granted: bool,
+        reason: str,
+    ):
+        log_channel = self._get_log_channel(member.guild)
+        if not log_channel:
+            return
+
+        if granted:
+            title = "🏚️ Выдана роль «Отшельник»"
+            color = LogColors.YELLOW
+            footer_text = "Действие: HERMIT_ROLE_ADD"
+        else:
+            title = "🕊️ Снята роль «Отшельник»"
+            color = LogColors.GREEN
+            footer_text = "Действие: HERMIT_ROLE_REMOVE"
+
+        embed = build_embed(
+            title=title,
+            color=color,
+            actor=self.bot.user,
+            fields=[
+                ("Участник", format_user(member), True),
+                ("Роль", format_role(role), True),
+            ],
+            footer_text=footer_text,
+            reason=reason,
+            guild=member.guild,
+        )
+        try:
+            await log_channel.send(embed=embed)
+        except (discord.Forbidden, discord.HTTPException) as e:
+            logger.warning(f"Не удалось отправить лог о роли «{role.name}» в #{log_channel.name}: {e}")
+
     async def _remove_hermit_role_if_present(self, member: discord.Member, reason: str):
         role = member.guild.get_role(Config.HERMIT_ROLE_ID)
         if not role or role not in member.roles:
@@ -180,6 +226,7 @@ class HermitRoleCog(commands.Cog):
         try:
             await member.remove_roles(role, reason=reason)
             logger.info(f"🕊️ Снята роль «{role.name}» с {member} ({member.id}): {reason}")
+            await self._send_role_log(member, role, granted=False, reason=reason)
         except (discord.Forbidden, discord.HTTPException) as e:
             logger.warning(f"Не удалось снять роль «{role.name}» с {member.id}: {e}")
 
@@ -269,12 +316,11 @@ class HermitRoleCog(commands.Cog):
 
                 if last_active <= cutoff:
                     if role not in member.roles:
+                        grant_reason = "Неактивность в чате и голосовых каналах более 7 дней"
                         try:
-                            await member.add_roles(
-                                role,
-                                reason="Неактивность в чате и голосовых каналах более 7 дней",
-                            )
+                            await member.add_roles(role, reason=grant_reason)
                             logger.info(f"🏚️ Выдана роль «{role.name}» участнику {member} ({member.id})")
+                            await self._send_role_log(member, role, granted=True, reason=grant_reason)
                         except (discord.Forbidden, discord.HTTPException) as e:
                             logger.warning(f"Не удалось выдать роль «{role.name}» участнику {member.id}: {e}")
                         await asyncio.sleep(0.25)
