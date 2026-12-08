@@ -45,6 +45,13 @@ class Config:
     except ValueError:
         CHAT_TOP_ROLE_ID: int = 1566479181821247681
 
+    # Роль «Отшельник» за неактивность более 7 дней (без сообщений и входа в ГС)
+    raw_hermit_role = os.getenv("HERMIT_ROLE_ID", "1579912806055153877").strip()
+    try:
+        HERMIT_ROLE_ID: int = int(raw_hermit_role) if raw_hermit_role else 1579912806055153877
+    except ValueError:
+        HERMIT_ROLE_ID: int = 1579912806055153877
+
     # ID AFK канала (время нахождения в котором нигде не учитывается)
     raw_afk_channel_id = os.getenv("AFK_CHANNEL_ID", "1546888695116996618").strip()
     try:

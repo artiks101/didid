@@ -150,6 +150,7 @@ async def main():
         "bot.cogs.user_profile",
         "bot.cogs.leaderboards",
         "bot.cogs.radio",
+        "bot.cogs.hermit_role",
     ]
 
     for ext in initial_extensions:
