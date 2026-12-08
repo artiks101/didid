@@ -442,15 +442,63 @@ class AuditLogsCog(commands.Cog):
 
         if action == AuditLogAction.channel_update:
             fields = [("Канал", format_channel(target), False)]
+            handled_attrs = set()
+
             if hasattr(entry.after, "name"):
+                handled_attrs.add("name")
                 fields.append(("Смена названия", f"`{entry.before.name}` ➔ `{entry.after.name}`", False))
             if hasattr(entry.after, "topic"):
+                handled_attrs.add("topic")
                 fields.append(("Новая тема", f"Было: `{entry.before.topic}`\nСтало: `{entry.after.topic}`", False))
+            if hasattr(entry.after, "bitrate"):
+                handled_attrs.add("bitrate")
+                fmt_bitrate = lambda v: f"{v // 1000} кбит/с" if isinstance(v, int) else str(v)
+                fields.append(("Битрейт", f"`{fmt_bitrate(getattr(entry.before, 'bitrate', None))}` ➔ `{fmt_bitrate(entry.after.bitrate)}`", False))
+            if hasattr(entry.after, "user_limit"):
+                handled_attrs.add("user_limit")
+                fmt_limit = lambda v: "Без лимита" if v == 0 else str(v)
+                fields.append(("Лимит участников", f"`{fmt_limit(getattr(entry.before, 'user_limit', None))}` ➔ `{fmt_limit(entry.after.user_limit)}`", False))
+            if hasattr(entry.after, "rtc_region"):
+                handled_attrs.add("rtc_region")
+                fmt_region = lambda v: "Автоматически" if v is None else str(v)
+                fields.append(("Регион", f"`{fmt_region(getattr(entry.before, 'rtc_region', None))}` ➔ `{fmt_region(entry.after.rtc_region)}`", False))
+            if hasattr(entry.after, "video_quality_mode"):
+                handled_attrs.add("video_quality_mode")
+                vq_labels = {
+                    discord.VideoQualityMode.auto: "Авто",
+                    discord.VideoQualityMode.full: "720p",
+                }
+                fmt_vq = lambda v: vq_labels.get(v, str(v))
+                fields.append(("Качество видео", f"`{fmt_vq(getattr(entry.before, 'video_quality_mode', None))}` ➔ `{fmt_vq(entry.after.video_quality_mode)}`", False))
+            if hasattr(entry.after, "category"):
+                handled_attrs.add("category")
+                fmt_cat = lambda v: "`Без категории`" if v is None else format_channel(v)
+                fields.append(("Категория", f"{fmt_cat(getattr(entry.before, 'category', None))} ➔ {fmt_cat(entry.after.category)}", False))
+            if hasattr(entry.after, "position"):
+                handled_attrs.add("position")
+                fields.append(("Позиция", f"`{getattr(entry.before, 'position', '—')}` ➔ `{entry.after.position}`", False))
             if hasattr(entry.after, "slowmode_delay"):
+                handled_attrs.add("slowmode_delay")
                 fields.append(("Медленный режим", f"`{entry.before.slowmode_delay} сек.` ➔ `{entry.after.slowmode_delay} сек.`", False))
             if hasattr(entry.after, "nsfw"):
+                handled_attrs.add("nsfw")
                 state = "Включен (18+)" if entry.after.nsfw else "Выключен"
                 fields.append(("NSFW режим", state, False))
+            if hasattr(entry.after, "default_auto_archive_duration"):
+                handled_attrs.add("default_auto_archive_duration")
+                fields.append((
+                    "Автоархивация веток",
+                    f"`{getattr(entry.before, 'default_auto_archive_duration', '—')} мин.` ➔ `{entry.after.default_auto_archive_duration} мин.`",
+                    False,
+                ))
+
+            for attr, after_val in entry.after:
+                if attr in handled_attrs:
+                    continue
+                before_val = getattr(entry.before, attr, "—")
+                b_str = str(before_val)[:200]
+                a_str = str(after_val)[:200]
+                fields.append((f"Изменение (`{attr}`)", f"`{b_str}` ➔ `{a_str}`", False))
 
             embed = build_embed(
                 title=f"📝 {actor_label} изменил канал",
