@@ -1,4 +1,5 @@
 import logging
+import time
 from typing import Optional
 import discord
 from discord.ext import commands
@@ -25,6 +26,8 @@ class DirectEventsCog(commands.Cog):
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        # Время входа отслеживаемого пользователя в голосовой канал (unix timestamp)
+        self._watched_voice_join_time: Optional[float] = None
 
     def _get_log_channel(self, guild: discord.Guild) -> Optional[discord.TextChannel]:
         """Возвращает канал для отправки логов."""
@@ -63,8 +66,16 @@ class DirectEventsCog(commands.Cog):
             return
 
         actor_label = get_actor_role_label(before.author, before.guild)
-        old_text = format_spoiler(before.content) if before.content else "*[Пусто или только вложение]*"
-        new_text = format_spoiler(after.content) if after.content else "*[Пусто или только вложение]*"
+        old_text = (
+            format_spoiler(before.content)
+            if before.content
+            else "*[Пусто или только вложение]*"
+        )
+        new_text = (
+            format_spoiler(after.content)
+            if after.content
+            else "*[Пусто или только вложение]*"
+        )
 
         embed = build_embed(
             title=f"✏️ {actor_label} отредактировал сообщение",
@@ -72,7 +83,11 @@ class DirectEventsCog(commands.Cog):
             actor=before.author,
             fields=[
                 ("Канал", format_channel(before.channel), True),
-                ("Ссылка на сообщение", f"[Перейти к сообщению]({after.jump_url})", True),
+                (
+                    "Ссылка на сообщение",
+                    f"[Перейти к сообщению]({after.jump_url})",
+                    True,
+                ),
                 ("Было (спойлер)", f">>> {old_text}", False),
                 ("Стало (спойлер)", f">>> {new_text}", False),
             ],
@@ -115,7 +130,11 @@ class DirectEventsCog(commands.Cog):
 
         fields = [
             ("Канал", format_channel(message.channel), True),
-            ("Текст сообщения (нажмите, чтобы раскрыть)", f">>> {spoiler_content}", False),
+            (
+                "Текст сообщения (нажмите, чтобы раскрыть)",
+                f">>> {spoiler_content}",
+                False,
+            ),
         ]
 
         attachments = (
@@ -124,7 +143,9 @@ class DirectEventsCog(commands.Cog):
             else del_data.get("attachments", [])
         )
         if attachments:
-            att_list = "\n".join([f"• ||[{url.split('/')[-1]}]({url})||" for url in attachments])
+            att_list = "\n".join(
+                [f"• ||[{url.split('/')[-1]}]({url})||" for url in attachments]
+            )
             fields.append(("Вложения (спойлер)", att_list[:1024], False))
 
         embed = build_embed(
@@ -159,10 +180,17 @@ class DirectEventsCog(commands.Cog):
                 if not bot_member:
                     return
 
-                if not (bot_member.guild_permissions.manage_nicknames or bot_member.guild_permissions.administrator):
-                    logger.warning(f"⚠️ Бот не имеет права 'Управлять никнеймами' на сервере '{guild.name}' для изменения ника {after}")
+                if not (
+                    bot_member.guild_permissions.manage_nicknames
+                    or bot_member.guild_permissions.administrator
+                ):
+                    logger.warning(
+                        f"⚠️ Бот не имеет права 'Управлять никнеймами' на сервере '{guild.name}' для изменения ника {after}"
+                    )
                 elif after.id == guild.owner_id:
-                    logger.info(f"ℹ️ Пропуск изменения ника владельца сервера {after} (ограничение Discord API)")
+                    logger.info(
+                        f"ℹ️ Пропуск изменения ника владельца сервера {after} (ограничение Discord API)"
+                    )
                 elif bot_member.top_role <= after.top_role:
                     logger.warning(
                         f"⚠️ Невозможно изменить ник {after}: роль бота '{bot_member.top_role.name}' "
@@ -173,11 +201,15 @@ class DirectEventsCog(commands.Cog):
                     try:
                         await after.edit(
                             nick=formatted_nick,
-                            reason="Автоматический шрифт Small Capital для никнейма"
+                            reason="Автоматический шрифт Small Capital для никнейма",
                         )
-                        logger.info(f"✨ Никнейм участника {after} преобразован в Small Capital: '{after.nick}' -> '{formatted_nick}'")
+                        logger.info(
+                            f"✨ Никнейм участника {after} преобразован в Small Capital: '{after.nick}' -> '{formatted_nick}'"
+                        )
                     except discord.Forbidden:
-                        logger.warning(f"❌ Discord запретил смену ника {after} (403 Forbidden - проверьте иерархию ролей)")
+                        logger.warning(
+                            f"❌ Discord запретил смену ника {after} (403 Forbidden - проверьте иерархию ролей)"
+                        )
                     except Exception as e:
                         logger.warning(f"Ошибка при смене ника {after}: {e}")
 
@@ -195,7 +227,11 @@ class DirectEventsCog(commands.Cog):
                 actor=after,
                 description=f"Участник {format_user(after)} получил полные права **Administrator**!",
                 fields=[
-                    ("Текущие роли участника", ", ".join([r.mention for r in after.roles[1:]]) or "Нет ролей", False),
+                    (
+                        "Текущие роли участника",
+                        ", ".join([r.mention for r in after.roles[1:]]) or "Нет ролей",
+                        False,
+                    ),
                 ],
                 footer_text="КРИТИЧЕСКИЙ АЛЕРТ: ADMIN_GRANTED",
                 guild=before.guild,
@@ -209,7 +245,11 @@ class DirectEventsCog(commands.Cog):
                 actor=after,
                 description=f"Участник {format_user(after)} больше не имеет прав **Administrator**.",
                 fields=[
-                    ("Текущие роли участника", ", ".join([r.mention for r in after.roles[1:]]) or "Нет ролей", False),
+                    (
+                        "Текущие роли участника",
+                        ", ".join([r.mention for r in after.roles[1:]]) or "Нет ролей",
+                        False,
+                    ),
                 ],
                 footer_text="БЕЗОПАСНОСТЬ: ADMIN_REVOKED",
                 guild=before.guild,
@@ -226,7 +266,13 @@ class DirectEventsCog(commands.Cog):
             return
 
         bot_member = guild.me
-        if not (bot_member and (bot_member.guild_permissions.manage_channels or bot_member.guild_permissions.administrator)):
+        if not (
+            bot_member
+            and (
+                bot_member.guild_permissions.manage_channels
+                or bot_member.guild_permissions.administrator
+            )
+        ):
             return
 
         name = channel.name
@@ -235,16 +281,24 @@ class DirectEventsCog(commands.Cog):
             try:
                 await channel.edit(
                     name=formatted_name,
-                    reason="Автоматический шрифт Small Capital для названия канала"
+                    reason="Автоматический шрифт Small Capital для названия канала",
                 )
-                logger.info(f"📁 Название канала #{name} преобразовано в Small Capital: '{formatted_name}'")
+                logger.info(
+                    f"📁 Название канала #{name} преобразовано в Small Capital: '{formatted_name}'"
+                )
             except discord.Forbidden:
-                logger.warning(f"Недостаточно прав для изменения названия канала #{name}")
+                logger.warning(
+                    f"Недостаточно прав для изменения названия канала #{name}"
+                )
             except Exception as e:
-                logger.warning(f"Ошибка при форматировании названия канала #{name}: {e}")
+                logger.warning(
+                    f"Ошибка при форматировании названия канала #{name}: {e}"
+                )
 
     @commands.Cog.listener()
-    async def on_guild_channel_update(self, before: discord.abc.GuildChannel, after: discord.abc.GuildChannel):
+    async def on_guild_channel_update(
+        self, before: discord.abc.GuildChannel, after: discord.abc.GuildChannel
+    ):
         if before.name == after.name:
             return
 
@@ -253,7 +307,13 @@ class DirectEventsCog(commands.Cog):
             return
 
         bot_member = guild.me
-        if not (bot_member and (bot_member.guild_permissions.manage_channels or bot_member.guild_permissions.administrator)):
+        if not (
+            bot_member
+            and (
+                bot_member.guild_permissions.manage_channels
+                or bot_member.guild_permissions.administrator
+            )
+        ):
             return
 
         name = after.name
@@ -262,13 +322,108 @@ class DirectEventsCog(commands.Cog):
             try:
                 await after.edit(
                     name=formatted_name,
-                    reason="Автоматический шрифт Small Capital для названия канала"
+                    reason="Автоматический шрифт Small Capital для названия канала",
                 )
-                logger.info(f"📁 Название обновленного канала #{name} преобразовано в Small Capital: '{formatted_name}'")
+                logger.info(
+                    f"📁 Название обновленного канала #{name} преобразовано в Small Capital: '{formatted_name}'"
+                )
             except discord.Forbidden:
-                logger.warning(f"Недостаточно прав для изменения названия канала #{name}")
+                logger.warning(
+                    f"Недостаточно прав для изменения названия канала #{name}"
+                )
             except Exception as e:
-                logger.warning(f"Ошибка при форматировании названия канала #{name}: {e}")
+                logger.warning(
+                    f"Ошибка при форматировании названия канала #{name}: {e}"
+                )
+
+    # =========================================================================
+    # 5. Слежка за голосовыми каналами: уведомление в ЛС при входе/выходе
+    # =========================================================================
+    @commands.Cog.listener()
+    async def on_voice_state_update(
+        self,
+        member: discord.Member,
+        before: discord.VoiceState,
+        after: discord.VoiceState,
+    ):
+        if member.id != Config.WATCHED_VOICE_USER_ID:
+            return
+
+        notify_user = self.bot.get_user(Config.NOTIFY_VOICE_USER_ID)
+        if notify_user is None:
+            try:
+                notify_user = await self.bot.fetch_user(Config.NOTIFY_VOICE_USER_ID)
+            except Exception:
+                logger.warning(
+                    f"Не удалось получить пользователя {Config.NOTIFY_VOICE_USER_ID} для голосовых уведомлений"
+                )
+                return
+
+        before_channel = before.channel
+        after_channel = after.channel
+
+        def _members_list(channel: discord.abc.GuildChannel) -> str:
+            """Список участников в канале, кроме самого отслеживаемого пользователя."""
+            members = [
+                m
+                for m in getattr(channel, "members", [])
+                if m.id != Config.WATCHED_VOICE_USER_ID
+            ]
+            if not members:
+                return "*(никого нет)*"
+            return ", ".join(f"**{m.display_name}**" for m in members)
+
+        def _fmt_duration(seconds: float) -> str:
+            seconds = int(seconds)
+            h = seconds // 3600
+            m = (seconds % 3600) // 60
+            s = seconds % 60
+            if h:
+                return f"{h}ч {m}мин {s}с"
+            if m:
+                return f"{m}мин {s}с"
+            return f"{s}с"
+
+        # Вход в голосовой канал (или переход из одного в другой)
+        if after_channel is not None and after_channel != before_channel:
+            self._watched_voice_join_time = time.time()
+            members_str = _members_list(after_channel)
+            try:
+                await notify_user.send(
+                    f"🎙️ **{member.display_name}** зашёл в голосовой канал **{after_channel.name}**\n"
+                    f"Сейчас в канале: {members_str}"
+                )
+            except discord.Forbidden:
+                logger.warning(
+                    f"Не удалось отправить ЛС пользователю {Config.NOTIFY_VOICE_USER_ID}: ЛС закрыты"
+                )
+            except Exception as e:
+                logger.exception(f"Ошибка при отправке уведомления о входе в войс: {e}")
+
+        # Выход из голосового канала
+        if before_channel is not None and after_channel is None:
+            duration_str = ""
+            if self._watched_voice_join_time is not None:
+                elapsed = time.time() - self._watched_voice_join_time
+                duration_str = f"\nВремя в канале: **{_fmt_duration(elapsed)}**"
+                self._watched_voice_join_time = None
+
+            # Участники, которые остались в канале после выхода
+            members_str = _members_list(before_channel)
+            try:
+                await notify_user.send(
+                    f"🔇 **{member.display_name}** вышел из голосового канала **{before_channel.name}**"
+                    f"{duration_str}\n"
+                    f"Остались в канале: {members_str}"
+                )
+            except discord.Forbidden:
+                logger.warning(
+                    f"Не удалось отправить ЛС пользователю {Config.NOTIFY_VOICE_USER_ID}: ЛС закрыты"
+                )
+            except Exception as e:
+                logger.exception(
+                    f"Ошибка при отправке уведомления о выходе из войса: {e}"
+                )
 
 
 async def setup(bot: commands.Bot):
